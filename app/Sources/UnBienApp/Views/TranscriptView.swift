@@ -339,16 +339,22 @@ struct TranscriptView: View {
             if model.unpairedPeers.contains(session.peerEPK) { unpairedBanner }
             if model.isDemo(session) { demoBanner }
             statusStrip
-                ScrollView {
-                    // Pinned to the visible width: a row a little wider than
-                    // the screen (a long unbroken line) would otherwise widen
-                    // the content and let the transcript drag sideways. The
-                    // height estimates already assume this width.
-                    transcriptStack
-                        .containerRelativeFrame(.horizontal)
-                        .clipped()
+                GeometryReader { geo in
+                    ScrollView {
+                        // Pinned to the visible width: a row a little wider
+                        // than the screen (a long unbroken line) would
+                        // otherwise widen the content and let the transcript
+                        // drag sideways. The height estimates already assume
+                        // this width. Read in the same layout pass as the
+                        // scroll view's own size, so a rotation changes width
+                        // and height together; containerRelativeFrame kept the
+                        // old width after a rotation on iPhone.
+                        transcriptStack
+                            .frame(width: geo.size.width)
+                            .clipped()
+                    }
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 }
-                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .overlay(alignment: .topTrailing) {
                 #if UNBIEN_DIAGNOSTICS
                 if debugActivityHUD { DebugActivityHUD().padding(8) }
