@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { decisionFor, parsePermissionPrompt, wrapPermissionCustom } from "./permission_custom_shim.js"
+import { decisionFor, parsePermissionPrompt, promptMarkdown, wrapPermissionCustom } from "./permission_custom_shim.js"
 
 const HINT = ["", "↑↓ select · enter confirm"]
 const ROWS5 = [
@@ -139,5 +139,44 @@ describe("wrapPermissionCustom", () => {
     await tick()
     expect(other.opened).toHaveLength(0)
     expect(bad.opened).toHaveLength(0)
+  })
+
+  it("sends markdown and follow-ups, and settles from one response", async () => {
+    const h = harness(ROWS4)
+    const result = h.call()
+    await tick()
+    const req = h.opened[0]!.input
+    expect(req.markdown).toContain("**Permission Required**")
+    expect(req.followups).toEqual([null, null, null, { method: "input", title: "Reason for denying" }])
+    h.opened[0]!.resolve({ value: "No, provide reason", followup: "not now" })
+    expect(await result).toEqual({ approved: false, state: "denied_with_reason", denialReason: "not now" })
+    expect(h.opened).toHaveLength(1)
+  })
+})
+
+describe("promptMarkdown", () => {
+  it("formats facts, prose and multi-line values", () => {
+    const md = promptMarkdown([
+      "Permission Required",
+      "tool    : bash",
+      "command : cat <<EOF",
+      "          hello",
+      "          EOF",
+      "why     : touches files outside the repo",
+    ].join("\n"))
+    expect(md).toBe([
+      "**Permission Required**",
+      "",
+      "- **tool:** `bash`",
+      "- **command:**",
+      "",
+      "  ```",
+      "  cat <<EOF",
+      "  hello",
+      "  EOF",
+      "  ```",
+      "",
+      "- **why:** touches files outside the repo",
+    ].join("\n"))
   })
 })

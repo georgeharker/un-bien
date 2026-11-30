@@ -15,6 +15,7 @@
 // in index.ts when the responder API lands.
 
 import type { ExtensionUiBridge } from "./extension_ui_bridge.js"
+import type { ExtensionUiFollowupWire } from "./protocol/types.js"
 
 type Done = (value: unknown) => void
 type Component = { render?: (width: number) => string[] }
@@ -121,6 +122,73 @@ export function decisionFor(action: Action, opts: { wholeSession?: boolean; reas
 const SCOPE_ONLY = "Only this subagent"
 const SCOPE_WHOLE = "The whole session"
 
+type Followup = ExtensionUiFollowupWire | null
+
+/** The follow-up a row asks once chosen: a reason for deny-with-reason, and
+ *  the grant's scope for a forwarded session grant with a named target (the
+ *  label quotes it), as pi-permission-system's own dialog does. */
+function followupFor(prompt: ParsedPrompt, row: ParsedPrompt["rows"][number]): Followup {
+  if (row.action === "denyWithReason") return { method: "input", title: "Reason for denying" }
+  const session = row.action === "approveSession" || row.action === "approveSessionBoth"
+  if (prompt.forwarded && session && row.label.includes('"')) {
+    return { method: "select", title: "Grant it for", options: [SCOPE_ONLY, SCOPE_WHOLE] }
+  }
+  return null
+}
+
+/** A select's resolution: a plain label (an app without follow-ups, or one
+ *  answered with no follow-up offered) or both answers. */
+function asAnswer(v: unknown): { value: string; followup?: string } | undefined {
+  if (typeof v === "string") return { value: v }
+  if (v && typeof v === "object" && typeof (v as { value?: unknown }).value === "string") {
+    const { value, followup } = v as { value: string; followup?: unknown }
+    return typeof followup === "string" ? { value, followup } : { value }
+  }
+  return undefined
+}
+
+/** Labels whose values are prose rather than an identifier, path or command. */
+const PROSE_LABELS = new Set(["why", "context", "agent", "subagent", "also asks"])
+
+/** The prompt text as markdown: the title in bold, then each `label : value`
+ *  fact as a list item, the value in code (prose values plain), and a value
+ *  that runs over several lines (a long command) as a code block. Lines that
+ *  aren't facts are kept as plain paragraphs. */
+export function promptMarkdown(text: string): string {
+  const [head = "", ...rest] = text.split("\n")
+  const facts: Array<{ label: string; lines: string[] } | { plain: string }> = []
+  let indent = 0
+  for (const line of rest) {
+    const m = /^(\S(?:.*?\S)?)\s* : (.*)$/.exec(line)
+    const current = facts.at(-1)
+    if (m && !/^\s/.test(line)) {
+      facts.push({ label: m[1]!, lines: [m[2]!] })
+      indent = line.indexOf(" : ") + 3
+    } else if (current && "label" in current && (line === "" || /^\s/.test(line))) {
+      current.lines.push(line.slice(Math.min(indent, line.length - line.trimStart().length)))
+    } else if (line.trim()) {
+      facts.push({ plain: line.trim() })
+    }
+  }
+  const out = [`**${head.trim()}**`, ""]
+  for (const fact of facts) {
+    if ("plain" in fact) {
+      out.push(fact.plain, "")
+      continue
+    }
+    while (fact.lines.length > 1 && fact.lines.at(-1) === "") fact.lines.pop()
+    const value = fact.lines.join("\n")
+    if (PROSE_LABELS.has(fact.label)) {
+      out.push(`- **${fact.label}:** ${value.replace(/\n/g, " ")}`)
+    } else if (fact.lines.length > 1 || value.includes("`")) {
+      out.push(`- **${fact.label}:**`, "", "  ```", ...fact.lines.map((l) => `  ${l}`), "  ```", "")
+    } else {
+      out.push(`- **${fact.label}:** \`${value}\``)
+    }
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim()
+}
+
 /** Wrap `ui.custom` so pi-permission-system's dialog also reaches the app.
  *  Idempotent; every other custom call passes through untouched. */
 export function wrapPermissionCustom(
@@ -156,28 +224,35 @@ export function wrapPermissionCustom(
     const mirror = async (lines: string[], settle: Done): Promise<void> => {
       const prompt = parsePermissionPrompt(lines, title)
       if (!prompt) return
-      const label = await step({ method: "select", title: prompt.text, options: prompt.rows.map((r) => r.label) })
-      if (typeof label !== "string") return
+      const followups = prompt.rows.map((row) => followupFor(prompt, row))
+      // One request: the question as markdown, plus each option's follow-up.
+      const first = await step({
+        method: "select",
+        title: prompt.text,
+        options: prompt.rows.map((r) => r.label),
+        markdown: promptMarkdown(prompt.text),
+        followups,
+      })
+      const answer = asAnswer(first)
+      if (!answer) return
       // By index: labels are unique (checked at parse), so this is the row.
-      const index = prompt.rows.findIndex((r) => r.label === label)
+      const index = prompt.rows.findIndex((r) => r.label === answer.value)
       const row = prompt.rows[index]
+      const followup = followups[index]
       if (!row) return
-      let wholeSession = false
-      // pi-permission-system offers the scope step only for a forwarded session
-      // grant with a named target, which its label quotes.
-      if (prompt.forwarded && (row.action === "approveSession" || row.action === "approveSessionBoth")
-          && row.label.includes('"')) {
-        const scope = await step({ method: "select", title: "Grant it for", options: [SCOPE_ONLY, SCOPE_WHOLE] })
-        if (typeof scope !== "string") return
-        wholeSession = scope === SCOPE_WHOLE
-      }
-      let reason: string | undefined
-      if (row.action === "denyWithReason") {
-        const r = await step({ method: "input", title: "Reason for denying" })
+      // The follow-up's answer, from the same response when the app showed it,
+      // else asked as its own request (an app that predates follow-ups).
+      let reply = answer.followup
+      if (followup && reply === undefined) {
+        const r = await step(followup)
         if (r === CLOSED) return
-        reason = typeof r === "string" ? r : ""
+        reply = typeof r === "string" ? r : undefined
+        if (reply === undefined && followup.method === "select") return
       }
-      settle(decisionFor(row.action, { wholeSession, reason }))
+      settle(decisionFor(row.action, {
+        wholeSession: followup?.method === "select" && reply === SCOPE_WHOLE,
+        reason: row.action === "denyWithReason" ? reply ?? "" : undefined,
+      }))
     }
 
     const wrapped: Factory = (tui, theme, kb, done) => {

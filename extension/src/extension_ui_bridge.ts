@@ -26,6 +26,7 @@ import type {
   AskQuestionWire,
   AskQuestionWireType,
   AskResponseEnrichmentWire,
+  ExtensionUiFollowupWire,
   ExtensionUiRequestWire,
   ExtensionUiResponseWire,
   ServerMessage,
@@ -75,7 +76,13 @@ interface StockPending {
 
 /** Build the wire frame for a stock dialog. */
 type StockRequestInput =
-  | { method: "select"; title: string; options: string[] }
+  | {
+      method: "select"
+      title: string
+      options: string[]
+      markdown?: string
+      followups?: Array<ExtensionUiFollowupWire | null>
+    }
   | { method: "confirm"; title: string; message: string }
   | { method: "input"; title: string; placeholder?: string }
   | { method: "editor"; title: string; prefill?: string }
@@ -258,7 +265,12 @@ export function createExtensionUiBridge(
     const stock = stockPending.get(msg.id)
     if (stock) {
       stockPending.delete(msg.id)
-      stock.resolve(stockValueOf(msg))
+      // A select that offered follow-ups resolves with both answers, so its
+      // caller can tell a client that answered the follow-up from one that
+      // didn't show it.
+      const offered = stock.request.method === "select" && stock.request.followups !== undefined
+      if (offered && "value" in msg) stock.resolve({ value: msg.value, followup: msg.followup })
+      else stock.resolve(stockValueOf(msg))
       return
     }
     const ask = msg.ask
@@ -404,6 +416,8 @@ function buildStockRequest(
         method: "select",
         title: input.title,
         options: input.options,
+        ...(input.markdown !== undefined ? { markdown: input.markdown } : {}),
+        ...(input.followups !== undefined ? { followups: input.followups } : {}),
       }
     case "confirm":
       return {

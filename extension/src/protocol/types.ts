@@ -91,13 +91,26 @@ export type AskResponseEnrichmentWire =
 /** ServerMessage: interactive extension prompt. Mirrors RpcExtensionUIRequest
  *  (select/confirm/input/editor/notify). The `ask` envelope is present when the
  *  prompt originates from a pi-ask flow, carrying the full question schema. */
+/** A second question that goes with one option of a select: a reason to
+ *  type, or a choice to make. A client that shows it sends the answer as the
+ *  response's `followup`; one that doesn't sends just the option, and the
+ *  extension asks the follow-up as its own request. */
+export type ExtensionUiFollowupWire =
+  | { method: "input"; title: string; placeholder?: string }
+  | { method: "select"; title: string; options: string[] }
+
 export type ExtensionUiRequestWire =
   | {
       type: "extension_ui_request"
       id: string
       method: "select"
+      /** Plain text, always present (what a client without `markdown` shows). */
       title: string
       options: string[]
+      /** The same question as markdown, for clients that render it. */
+      markdown?: string
+      /** Per option (same order), its follow-up question or null. */
+      followups?: Array<ExtensionUiFollowupWire | null>
       ask?: AskEnrichmentWire
     }
   | {
@@ -140,6 +153,8 @@ export type ExtensionUiResponseWire =
       type: "extension_ui_response"
       id: string
       value: string
+      /** The answer to the chosen option's follow-up, when the client showed it. */
+      followup?: string
       ask?: AskResponseEnrichmentWire
     }
   | {
