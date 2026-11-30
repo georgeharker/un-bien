@@ -18,7 +18,6 @@
 // pi-ask doesn't exist, so this bridge is strictly opt-in.
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
-import type { PlainPeerChannel } from "./transport/peer_channel.js"
 import { randomUUID } from "node:crypto"
 import type {
   AskAnswerWire,
