@@ -136,14 +136,17 @@ public struct ExtensionUiResponse: Equatable, Sendable {
     public let confirmed: Bool?
     public let cancelled: Bool?
     public let ask: JSONValue?
+    /// The answer to the chosen option's follow-up.
+    public let followup: String?
 
     public init(id: String, value: String? = nil, confirmed: Bool? = nil,
-                cancelled: Bool? = nil, ask: JSONValue? = nil) {
+                cancelled: Bool? = nil, ask: JSONValue? = nil, followup: String? = nil) {
         self.id = id
         self.value = value
         self.confirmed = confirmed
         self.cancelled = cancelled
         self.ask = ask
+        self.followup = followup
     }
 
     /// Rich pi-ask submit: carries ONLY the structured `ask` envelope (no

@@ -18,6 +18,7 @@ extension ClientMessage: Codable {
         static let targetID = CodingKeys("target_id")
         static let toolCallID = CodingKeys("tool_call_id")
         static let decision = CodingKeys("decision")
+        static let followup = CodingKeys("followup")
         static let limit = CodingKeys("limit")
         static let provider = CodingKeys("provider")
         static let modelID = CodingKeys("model_id")
@@ -123,6 +124,7 @@ extension ClientMessage: Codable {
             try container.encodeIfPresent(response.confirmed, forKey: .confirmed)
             try container.encodeIfPresent(response.cancelled, forKey: .cancelled)
             try container.encodeIfPresent(response.ask, forKey: .ask)
+            try container.encodeIfPresent(response.followup, forKey: .followup)
         }
     }
 
@@ -199,7 +201,8 @@ extension ClientMessage: Codable {
                 value: try container.decodeIfPresent(String.self, forKey: .value),
                 confirmed: try container.decodeIfPresent(Bool.self, forKey: .confirmed),
                 cancelled: try container.decodeIfPresent(Bool.self, forKey: .cancelled),
-                ask: try container.decodeIfPresent(JSONValue.self, forKey: .ask)
+                ask: try container.decodeIfPresent(JSONValue.self, forKey: .ask),
+                followup: try container.decodeIfPresent(String.self, forKey: .followup)
             ))
         default:
             throw DecodeError.unsupportedType(type)

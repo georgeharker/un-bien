@@ -57,6 +57,24 @@ public struct QueuedMessageItem: Codable, Equatable, Sendable {
 
 /// Interactive extension prompt (ask_user via pi-ask). The `ask` enrichment is
 /// preserved as an opaque passthrough for now (DESIGN §4).
+/// A second question asked once a select's option is chosen: a reason to
+/// type (`input`) or a choice to make (`select`). Its answer goes back as the
+/// response's `followup`.
+public struct ExtensionUiFollowup: Equatable, Sendable, Codable {
+    public enum Method: String, Codable, Sendable { case input, select }
+    public let method: Method
+    public let title: String
+    public let placeholder: String?
+    public let options: [String]?
+
+    public init(method: Method, title: String, placeholder: String? = nil, options: [String]? = nil) {
+        self.method = method
+        self.title = title
+        self.placeholder = placeholder
+        self.options = options
+    }
+}
+
 public struct ExtensionUiRequest: Equatable, Sendable {
     public let id: String
     public let method: Method
@@ -67,9 +85,19 @@ public struct ExtensionUiRequest: Equatable, Sendable {
     public let prefill: String?
     public let notifyType: String?
     public let ask: JSONValue?
+    /// A select's question as markdown; `title` stays the plain-text version.
+    public let markdown: String?
+    /// Per option (same order as `options`), its follow-up question or nil.
+    public let followups: [ExtensionUiFollowup?]?
 
     public enum Method: String, Codable, Sendable {
         case select, confirm, input, editor, notify
+    }
+
+    /// The follow-up that goes with option `index`, if any.
+    public func followup(at index: Int) -> ExtensionUiFollowup? {
+        guard let followups, index < followups.count else { return nil }
+        return followups[index]
     }
 
     /// The pi-ask rich flow, when this prompt carries one (else nil → render

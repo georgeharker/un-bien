@@ -10,12 +10,21 @@ struct ExtensionUIPromptView: View {
     let onCancel: () -> Void
 
     @State private var textValue = ""
+    /// The select option whose follow-up is showing (it needs a second answer).
+    @State private var chosen: Int?
+    @State private var followupText = ""
     @Environment(\.appTheme) private var theme
+    @Environment(\.typography) private var typography
 
     var body: some View {
         NavigationStack {
             Form {
-                if let title = request.title, !title.isEmpty {
+                if let markdown = request.markdown, !markdown.isEmpty {
+                    Section {
+                        styledMarkdown(markdown, theme: theme, typography: typography)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else if let title = request.title, !title.isEmpty {
                     Section { Text(title).font(.headline) }
                 }
                 content
@@ -42,12 +51,30 @@ struct ExtensionUIPromptView: View {
     private var content: some View {
         switch request.method {
         case .select:
+            let options = request.options ?? []
             Section {
-                ForEach(request.options ?? [], id: \.self) { option in
-                    Button(option) {
-                        onRespond(ExtensionUiResponse(id: request.id, value: option))
+                ForEach(Array(options.enumerated()), id: \.offset) { index, option in
+                    Button {
+                        if request.followup(at: index) != nil {
+                            chosen = index
+                            followupText = ""
+                        } else {
+                            onRespond(ExtensionUiResponse(id: request.id, value: option))
+                        }
+                    } label: {
+                        HStack {
+                            Text(option)
+                            Spacer()
+                            if chosen == index { Image(systemName: "checkmark") }
+                            else if request.followup(at: index) != nil {
+                                Image(systemName: "chevron.down").foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
+            }
+            if let index = chosen, index < options.count, let followup = request.followup(at: index) {
+                followupSection(followup, option: options[index])
             }
         case .confirm:
             Section {
@@ -77,6 +104,29 @@ struct ExtensionUIPromptView: View {
             Section {
                 if let message = request.message { Text(message) }
                 Button("OK") { onCancel() }.buttonStyle(.borderedProminent)
+            }
+        }
+    }
+
+    /// The chosen option's second question, answered in the same sheet; the
+    /// response carries the option and this answer together.
+    @ViewBuilder
+    private func followupSection(_ followup: ExtensionUiFollowup, option: String) -> some View {
+        Section(followup.title) {
+            switch followup.method {
+            case .input:
+                TextField(followup.placeholder ?? followup.title, text: $followupText, axis: .vertical)
+                Button("Send") {
+                    onRespond(ExtensionUiResponse(id: request.id, value: option, followup: followupText))
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(followupText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            case .select:
+                ForEach(followup.options ?? [], id: \.self) { choice in
+                    Button(choice) {
+                        onRespond(ExtensionUiResponse(id: request.id, value: option, followup: choice))
+                    }
+                }
             }
         }
     }

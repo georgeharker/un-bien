@@ -117,7 +117,7 @@ extension ExtensionUiRequest: Codable {
     enum CodingKeys: String, CodingKey {
         case type, id, method, title, message, options, placeholder, prefill
         case notifyType = "notify_type"
-        case ask
+        case ask, markdown, followups
     }
 
     public init(from decoder: Decoder) throws {
@@ -131,6 +131,11 @@ extension ExtensionUiRequest: Codable {
         self.prefill = try container.decodeIfPresent(String.self, forKey: .prefill)
         self.notifyType = try container.decodeIfPresent(String.self, forKey: .notifyType)
         self.ask = try container.decodeIfPresent(JSONValue.self, forKey: .ask)
+        self.markdown = try container.decodeIfPresent(String.self, forKey: .markdown)
+        // A follow-up this app can't read is treated as absent, never as a
+        // reason to drop the whole prompt.
+        self.followups = (try? container.decodeIfPresent([LenientFollowup].self, forKey: .followups))?
+            .map(\.value)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -145,5 +150,15 @@ extension ExtensionUiRequest: Codable {
         try container.encodeIfPresent(prefill, forKey: .prefill)
         try container.encodeIfPresent(notifyType, forKey: .notifyType)
         try container.encodeIfPresent(ask, forKey: .ask)
+        try container.encodeIfPresent(markdown, forKey: .markdown)
+        try container.encodeIfPresent(followups, forKey: .followups)
+    }
+}
+
+/// One `followups` entry: null, or a follow-up this app understands (else nil).
+private struct LenientFollowup: Decodable {
+    let value: ExtensionUiFollowup?
+    init(from decoder: Decoder) throws {
+        value = try? ExtensionUiFollowup(from: decoder)
     }
 }
