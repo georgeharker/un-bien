@@ -6,6 +6,18 @@ requirements where they matter.
 
 ## App
 
+### 1.6.1 (build 31)
+
+- **Permission prompts read properly.** Prompts from pi-permission-system
+  now reach the phone with the question formatted (tool, command, paths and
+  the reason as a list, long commands as code), and "No, provide reason"
+  and a subagent's session-grant scope are answered in the same sheet
+  (needs un-bien 0.25.21; older extensions show the prompt as before).
+- **Long messages show their text straight away** while scrolling, instead
+  of an empty bubble until you were halfway in.
+- **Rotation keeps the transcript the right width** on iPhone, changing
+  width and height together.
+
 ### 1.6.0 (build 30)
 
 **Tool output rendering**
