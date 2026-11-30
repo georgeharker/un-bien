@@ -606,13 +606,15 @@ interface StockUiContext {
 
 /** Wrap the shared `ctx.ui` so stock dialogs bridge to the paired app with
  *  first-responder-wins semantics. Idempotent (a symbol guard prevents double-
- *  wrapping across session replacements on a module-reuse host). No-op when no
- *  peer is attached — the call falls through to the original (local TUI), so the
- *  first-run wizard and headless prompts work unchanged. */
+ *  wrapping across session replacements on a module-reuse host). Every dialog
+ *  is bridged, whether or not a phone is attached: with none, the request goes
+ *  nowhere but stays pending, so a phone that attaches while the dialog is
+ *  still open gets it in its session_sync replay. The local dialog behaves as
+ *  before; when it answers first (as it always does with no phone), the
+ *  pending entry is dropped. */
 export function wrapStockUi(
   ui: StockUiContext | undefined,
   bridge: ExtensionUiBridge,
-  hasPeer: () => boolean,
 ): void {
   if (!ui || typeof ui.select !== "function") return
   const marked = ui as StockUiContext & { [STOCK_WRAPPED]?: true }
@@ -651,7 +653,6 @@ export function wrapStockUi(
   }
 
   ui.select = ((title: string, options: string[], opts?: { signal?: AbortSignal; timeout?: number }) => {
-    if (!hasPeer()) return orig.select(title, options, opts)
     const ac = chainSignal(opts)
     return race(
       orig.select(title, options, { ...opts, signal: ac.signal }),
@@ -661,7 +662,6 @@ export function wrapStockUi(
   }) as StockUiContext["select"]
 
   ui.confirm = ((title: string, message: string, opts?: { signal?: AbortSignal; timeout?: number }) => {
-    if (!hasPeer()) return orig.confirm(title, message, opts)
     const ac = chainSignal(opts)
     return race(
       orig.confirm(title, message, { ...opts, signal: ac.signal }),
@@ -671,7 +671,6 @@ export function wrapStockUi(
   }) as StockUiContext["confirm"]
 
   ui.input = ((title: string, placeholder?: string, opts?: { signal?: AbortSignal; timeout?: number }) => {
-    if (!hasPeer()) return orig.input(title, placeholder, opts)
     const ac = chainSignal(opts)
     return race(
       orig.input(title, placeholder, { ...opts, signal: ac.signal }),
@@ -683,7 +682,6 @@ export function wrapStockUi(
   if (orig.editor) {
     const origEditor = orig.editor
     ui.editor = ((title: string, prefill?: string, opts?: { signal?: AbortSignal; timeout?: number }) => {
-      if (!hasPeer()) return origEditor(title, prefill, opts)
       const ac = chainSignal(opts)
       return race(
         origEditor(title, prefill, { ...opts, signal: ac.signal }),
