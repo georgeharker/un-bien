@@ -111,6 +111,7 @@ import {
 import { updateFooter, type FooterState } from "./ui/footer.js"
 import { fileURLToPath } from "node:url"
 import { realpathSync } from "node:fs"
+import { wrapPermissionCustom } from "./permission_custom_shim.js"
 import {
   saveConfig,
   isValidRelayUrl,
@@ -1961,6 +1962,14 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
       if (_extensionUiBridge && ctx?.ui)
         wrapStockUi(
           ctx.ui as Parameters<typeof wrapStockUi>[0],
+          _extensionUiBridge,
+          () => _activePeers.size > 0,
+        )
+      // INTERIM (delete with the module when pi-permission-system's
+      // responder API lands): pi-permission-system's custom dialog.
+      if (_extensionUiBridge && ctx?.ui)
+        wrapPermissionCustom(
+          ctx.ui as Parameters<typeof wrapPermissionCustom>[0],
           _extensionUiBridge,
           () => _activePeers.size > 0,
         )
