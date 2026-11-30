@@ -38,7 +38,7 @@ function harness(lines: string[]) {
     }),
     dismissStock: vi.fn((id: string) => dismissed.push(id)),
   }
-  wrapPermissionCustom(ui as any, bridge as any, () => true)
+  wrapPermissionCustom(ui as any, bridge as any)
   const factory = (_t: unknown, _th: unknown, _k: unknown, _d: unknown) => ({ render: () => lines })
   return {
     call: (title = "Permission Required", kind = "permission") =>

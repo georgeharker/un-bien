@@ -532,14 +532,17 @@ describe("extension_ui_bridge", () => {
       return req.id
     }
 
-    it("no peer -> falls through to the local TUI (no broadcast)", async () => {
-      const sent: ServerMessage[] = []
+    it("a dialog opened before any phone attaches replays to a later one", async () => {
       const bus = fakeBus()
-      const bridge = createExtensionUiBridge(fakePi(bus), (m) => sent.push(m))!
-      const { ui } = makeUi()
-      wrapStockUi(ui, bridge, () => false)
-      ui.select("Pick", ["a", "b"])
-      expect(sent).toHaveLength(0) // nothing broadcast — local only
+      const bridge = createExtensionUiBridge(fakePi(bus), () => {})!
+      const { ui, resolveLocal } = makeUi()
+      wrapStockUi(ui, bridge)
+      const p = ui.select("Pick", ["a", "b"])
+      // Still open: a phone attaching now gets it in session_sync.
+      await vi.waitFor(() => expect(bridge.pendingRequests()).toHaveLength(1))
+      // With no phone answering, the local answer settles it and it drops.
+      resolveLocal("b")
+      await expect(p).resolves.toBe("b")
       expect(bridge.pendingRequests()).toHaveLength(0)
       bridge.dispose()
     })
@@ -549,7 +552,7 @@ describe("extension_ui_bridge", () => {
       const bus = fakeBus()
       const bridge = createExtensionUiBridge(fakePi(bus), (m) => sent.push(m))!
       const { ui, resolveLocal } = makeUi()
-      wrapStockUi(ui, bridge, () => true)
+      wrapStockUi(ui, bridge)
       const p = ui.select("Pick", ["a", "b"])
       await vi.waitFor(() => expect(bridge.pendingRequests()).toHaveLength(1))
       const id = lastRequestId(sent)
@@ -574,7 +577,7 @@ describe("extension_ui_bridge", () => {
       const bus = fakeBus()
       const bridge = createExtensionUiBridge(fakePi(bus), (m) => sent.push(m))!
       const { ui, getSignal } = makeUi()
-      wrapStockUi(ui, bridge, () => true)
+      wrapStockUi(ui, bridge)
       const p = ui.select("Pick", ["a", "b"])
       await vi.waitFor(() => expect(bridge.pendingRequests()).toHaveLength(1))
       const id = lastRequestId(sent)

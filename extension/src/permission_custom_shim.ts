@@ -126,7 +126,6 @@ const SCOPE_WHOLE = "The whole session"
 export function wrapPermissionCustom(
   ui: { custom?: Custom } | undefined,
   bridge: Pick<ExtensionUiBridge, "openStock" | "dismissStock">,
-  hasPeer: () => boolean,
 ): void {
   if (!ui || typeof ui.custom !== "function") return
   const marked = ui as { custom: Custom; [WRAPPED]?: true }
@@ -135,7 +134,9 @@ export function wrapPermissionCustom(
   const orig = ui.custom.bind(ui)
 
   marked.custom = (factory, opts, ...rest) => {
-    if (!hasPeer() || opts?.blocked?.kind !== "permission") return orig(factory, opts, ...rest)
+    // Bridged whether or not a phone is attached: the phone dialogs stay
+    // pending and replay to one that attaches while this one is still open.
+    if (opts?.blocked?.kind !== "permission") return orig(factory, opts, ...rest)
     const title = opts.blocked.message ?? "Permission Required"
     let started = false
     let closeLocal: (() => void) | undefined
