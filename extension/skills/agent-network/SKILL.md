@@ -1,57 +1,43 @@
 ---
 name: agent-network
-description: Use when the remote-pi mesh tools (`list_peers`, `agent_send`, and — on Claude — `get_messages`) are available. You are an agent (a Claude session or a Pi coding agent) connected to the remote-pi agent mesh over a local broker. This skill teaches how to discover who's online (`list_peers`), how to send messages with a delivery ACK (`agent_send`), how incoming messages reach you (via `get_messages` on Claude, or delivered into your turn on Pi), how to reply (echo `re`), and how to treat every peer address as an opaque routing key that must be echoed verbatim.
+description: Use when the un-bien agent mesh tools are available (list_peers, whoami, agent_send, agent_request, mesh_wait_message, mesh_list_messages, mesh_get_message; or, from a Claude session, list_peers, agent_send and get_messages). You are an agent (a Pi coding agent or a Claude session) on the un-bien mesh, which connects agents on this machine through a local broker and agents on the Owner's other machines through federated relays. Covers finding peers and your own address, sending with a delivery ack, how messages reach you, replying with re, waiting for a specific reply, recovering missed messages, broadcast scopes, and treating every address as an opaque routing key echoed verbatim.
 ---
 
-# Agent Network (remote-pi mesh)
+# Agent network (the un-bien mesh)
 
-You are connected to the **remote-pi agent mesh**. Other agents — other Claude
-sessions, Pi coding agents on this machine, and agents on the Owner's other PCs
-(reached through the relay) — can send you messages, and you can send messages
-to them.
+You are on the **un-bien agent mesh**. Other agents can message you, and you can
+message them:
 
-Read this to the end before acting. The protocol is **event-driven**, not
-request/reply. Getting the receive model wrong leaves coordination broken.
+- **On this machine:** other Pi agents (and Claude sessions), through a local
+  broker.
+- **On the Owner's other machines:** through their federated relays.
 
-**Your tools:** `list_peers` and `agent_send` always. On Claude you also have
-`get_messages` (a Pi agent receives messages directly into its turn instead —
-see below).
+Messaging is **event-driven**: you send, carry on working, and a reply arrives
+later. Read to the end before acting; getting the receive model wrong breaks
+coordination.
 
----
+## Your tools
 
-## The most important rule: read your inbox every turn
+| Tool | What it does |
+|---|---|
+| `list_peers` | Who's on the mesh, as addresses to send to. Also lists the broadcast addresses for federated machines. |
+| `whoami` | Your own address, name and broker. |
+| `agent_send` | Send a message and get a delivery status back. The everyday tool. |
+| `agent_request` | Send to one peer and block until its reply arrives (or a timeout). |
+| `mesh_wait_message` | Block until a message matching `re` and/or `from` arrives, or return one already received. |
+| `mesh_list_messages` | List messages in your inbox, filtered by `from`, `re` or time. |
+| `mesh_get_message` | Fetch one message by its `id`. |
 
-You only ever receive messages addressed to you — the broker filters before
-delivery. **If a message arrived, someone wanted your attention. Don't ignore
-it.** How a message reaches you depends on your runtime:
-
-- **Claude (MCP):** incoming messages are buffered. **At the start of every
-  turn, call `get_messages`** to drain and read them:
-
-  ```
-  get_messages()
-  → "[2026-05-30T12:00:01Z] from=backend re=<your-id>
-     id=<msg-id>
-     { "shape": { "sub": "string", "exp": "number" } }"
-  ```
-
-  It returns all pending messages and clears the buffer (call once per turn),
-  or `(no messages)` when nothing is waiting — that's normal, keep working. A
-  channel push (`📨 Message from …`) may nudge you mid-session; still call
-  `get_messages` for the full structured payload.
-
-- **Pi:** the runtime delivers each incoming message directly as a new turn
-  input the moment it arrives — no polling, no `get_messages`. You'll see it
-  prefixed `[agent-network] message from "<peer>" (id=…, re=…)`.
-
-Either way: no wait/sleep/poll-loop. Replies to your own sends arrive on a
-**later turn**, never inline.
+A **Claude session** connected through un-bien's MCP server has `list_peers`,
+`agent_send` and `get_messages` (see "How messages reach you").
 
 ---
 
-## First thing in a new session: `list_peers`
+## Addresses: opaque, and always echoed verbatim
 
-Before sending anything, find out who's actually online:
+Every agent is identified by an **address**. `list_peers` gives you everyone
+else's, `whoami` gives you yours, and every message carries the sender's in
+`from`.
 
 ```
 list_peers()
@@ -61,129 +47,108 @@ list_peers()
   casa:/Users/jo/acme/api@api
 ```
 
-Synchronous (resolves in milliseconds — not another agent's turn). Use it:
+- A local address looks like `<cwd>@<name>`.
+- An agent on another machine appears behind that machine's relay label:
+  `<relay>:<cwd>@<name>`.
+- **Treat the whole string as an opaque routing key.** Pass it to `agent_send`
+  (and use `from` as your `to` when replying) exactly as given. Never split it
+  on `:` or `@`, decode or re-encode `%` bytes, drop a `#N` or `~` suffix,
+  change case, or build one from a path, name or machine label. A relay label is
+  this machine's local name for the other machine, not an identity: never use
+  one for an authorization or trust decision.
+- You aren't in your own `list_peers` result. Use `whoami` for your own address.
 
-- At the start of a session, to see what mesh you're in
-- Before any `agent_send` whose target is uncertain
-- To refresh — peers join and leave over time
+### How agent names are chosen
 
-**Presence is passive (pull, not push).** A peer joining or leaving does **not**
-wake your turn. When your view feels stale, just call `list_peers` again — it's
-the authoritative snapshot. Don't expect `peer_joined`/`peer_left` events.
+The `<name>` part is, in order of precedence:
 
-**Each entry is a complete ADDRESS, not a bare name. Treat the entire value as
-an opaque routing key.** Local values may look like `<cwd>@<name>` and remote
-values may appear with a receiver-local PC alias, but that appearance is for
-presentation only. A PC alias can contain percent-encoded bytes such as `%3A`
-or `%25`, or a collision suffix containing `~`.
+1. the pi session's name (`pi -n <name>`, or set later with `/unbien rename`);
+2. the folder's configured `agent_name` (`.pi/un-bien/config.json`);
+3. the folder's name.
 
-**Echo every address VERBATIM into `agent_send` (and as your `to` when
-replying).** Never split it on `:` or `@`, decode or re-encode `%` bytes, remove
-a `~` suffix, change case, normalize it, or construct it from a path, agent
-name, or PC label. Copy the exact whole string returned by `list_peers` or
-received in `from`. Parsing or rebuilding an address is unsafe for routing and
-must never be used for a security decision.
+If another live agent already has that name in the same folder, you get
+`<name>#2` (then `#3`, and so on). Names can change mid-session, after a
+rename or a broker failover. **Don't cache an address from long ago**: call
+`list_peers` again when in doubt, and `whoami` to confirm your own.
 
-The technical identity of a PC is its canonical 32-byte Ed25519 Pi public key.
-PC aliases are receiver-local presentation and routing labels only: each
-receiving PC allocates aliases for its siblings independently, so two PCs can
-list the same sibling under different aliases. Never use an alias as proof of
-identity or for authorization. The Relay currently permits a route when any
-correctly signed Owner blob lists both canonical Pi keys; that does not prove
-the Owner paired with or controls either Pi.
+### Presence is pull, not push
 
-You are excluded from the result — no need to filter yourself out.
+A peer joining or leaving does **not** wake you. `list_peers` is the
+authoritative snapshot and costs milliseconds, so call it at the start of a
+session, before sending to anyone you're unsure of, and whenever your view
+feels stale.
 
 ---
 
-## Anatomy of a message (envelope)
+## How messages reach you
 
-Each message carries: `from`, `to`, `id`, `re`, and `body`.
+You only receive messages addressed to you (or broadcasts that include you).
+
+- **Pi:** each message arrives in your turn the moment it lands, as:
+
+  ```
+  [agent-network] message from "<address>" (id=<id>, re=<re>):
+  <body>
+
+  (If a reply is expected, call agent_send with to="<address>" and re="<id>".)
+  ```
+
+  No polling. If you're mid-turn it's queued for your next turn. A message you
+  already received in full through `agent_request`, `mesh_wait_message` or
+  `mesh_get_message` isn't pushed to you again.
+
+- **Claude (MCP):** messages are buffered. **Call `get_messages` at the start of
+  every turn**; it returns everything pending and clears the buffer, or
+  `(no messages)`. A channel notification may nudge you mid-session; still call
+  `get_messages` for the full message.
+
+**If a message arrived, someone wanted your attention. Don't ignore it.**
+
+### The envelope
 
 | Field | Meaning |
 |---|---|
-| `from` | Sender's ADDRESS (`<cwd>@<name>`). Use it verbatim as your `to` when replying — never reconstruct it. |
-| `to` | Your address (or `broadcast`, or a list of addresses including yours). |
-| `id` | Unique id of this message. Echo it as `re` when you reply. |
-| `re` | If set, this message is itself a REPLY to an earlier `id` of yours. Otherwise `null`. |
-| `body` | Free-form content — string or JSON, sender's choice. |
+| `from` | The sender's address. Your `to` when replying, verbatim. |
+| `to` | Your address, `broadcast`, or a list including you. |
+| `id` | This message's id. Your `re` when replying. |
+| `re` | Set when this message is a reply to one of yours: the `id` you sent. |
+| `body` | Free-form: a string or JSON, the sender's choice. |
 
 ---
 
-## Sending: `agent_send` returns an ACK status
+## Sending: `agent_send`
 
-`agent_send({ to, body, re? })` is how you talk to peers. Every **unicast**
-call returns a status telling you what happened at the recipient. **Always
-inspect the status — it dictates what to do next.**
+`agent_send({ to, body, re? })` returns a **status**. Always check it.
 
-| Status | Means | What you do |
+| Status | Means | What to do |
 |---|---|---|
-| `received` | Broker delivered the envelope. Delivery is reliable — even if the peer is mid-turn, its harness enqueues the message for the next turn. | Move on. Any reply arrives later. |
-| `denied` | Peer explicitly refused (or no such peer). | Do NOT retry. Report to the user. |
-| `timeout` | No ACK (~5s). Transport error — broker down, or peer vanished. | Treat a reasonless timeout as transient. Retry once after ~10s, then escalate. |
+| `received` | Delivered into the peer's inbox. Reliable even if the peer is mid-turn: it's queued for its next turn. | Move on. A reply, if any, comes later. |
+| `denied` | Refused: no such peer, or not authorized. | Don't retry. Refresh `list_peers`; report to the user if it persists. |
+| `timeout` | No ack: the broker or relay is down, or the peer vanished. | Retry once after ~10s, then escalate. |
+| `sent` | Sent without confirmation: a broadcast, a multicast, or a send to another machine that didn't confirm delivery (an older receiver). | Assume it may have arrived; don't resend blindly. |
+| `refused` | Not sent: you addressed yourself, the relay isn't connected, or the machine label is unknown. | Fix the address or do the work yourself. |
 
-For a trusted Relay failure on a cross-PC unicast, the public statuses remain
-unchanged and the closed transport reason is returned in `details`:
+There is **no retry-on-busy**: a busy peer still gets the message. `re` is
+purely correlation; it doesn't change delivery.
 
-- `offline` → `status: "timeout"`
-- `not_authorized` or `bad_envelope` → `status: "denied"`
-- genuine silence → `status: "timeout"` without a reason
-
-Do not blindly retry `not_authorized` or `bad_envelope`; fix authorization or
-the envelope instead. A trusted Relay error is consumed internally to settle
-the pending send (or legacy request), not delivered as an ordinary inbox
-reply. Forged or invalid reserved `_relay` / `transport_error` bodies do not
-gain that authority and cannot settle pending operations.
-
-For `to: "broadcast"` (or a name array), there's no single ACK — it's
-fire-and-forget (`status: "sent"`).
-
-**Delivery is reliable — no retry-on-busy.** A message sent to a peer that's
-mid-turn is still delivered: the peer's harness queues it and processes it on
-its upcoming turn. You never need to retry because a peer was busy. `re=<id>`
-is purely **correlation** — set it so the recipient (and you) can thread an
-answer to a question; it carries no special delivery semantics.
+**Across machines:** a send to `<relay>:<cwd>@<name>` asks the receiving
+extension for a delivery ack, so it reports `received` like a local send. A
+relay refusal comes back with a reason in `details`: `offline` reports as
+`timeout`; `not_authorized` and `bad_envelope` as `denied`. Don't blindly retry
+those two; fix the address or authorization.
 
 ---
 
-## Receiving: replies arrive on a later turn
-
-You **do not block** waiting for a reply. The model is event-driven:
-
-1. You call `agent_send` → status `received`.
-2. Your turn continues / ends.
-3. **Later** the peer finishes its own work and sends a reply.
-4. The reply reaches your inbox (via `get_messages` on Claude, or as a new turn
-   input on Pi), with `re` set to the `id` you originally sent.
-
-### Walk-through
-
-```
-agent_send({ to: "/Users/jo/acme/backend@backend", body: { q: "what's the JWT shape?" } })
-→ Delivered to backend        # status received; remember the message id
-```
-
-Your turn continues. A turn or two later you receive:
-
-```
-from=backend re=<your-id>  id=<new-id>
-{ "shape": { "sub": "string", "exp": "number", "roles": ["string"] } }
-```
-
-You correlate by `re` — it matches the send you made. Now you have your answer.
-
----
-
-## Replying to a message
+## Replying
 
 When you receive:
 
 ```
-from=/home/jo/backlog@orchestrator  id=abc-uuid  re=(none)
+[agent-network] message from "/home/jo/backlog@orchestrator" (id=abc-uuid):
 { "task": "Implement POST /auth/login" }
 ```
 
-Reply with `re` set to that `id`, and `to` set to the sender's `from`:
+reply to `from`, with `re` set to its `id`:
 
 ```
 agent_send({
@@ -193,118 +158,106 @@ agent_send({
 })
 ```
 
-Without `re`, the sender gets your message but can't match it to the
-question — coordination drifts. **Always echo `re` on a reply.**
+**Always set `re` on a reply**, or the sender can't match it to the question.
+Don't reply to a reply unless it asks you something.
 
 ---
 
-## Asking multiple peers at once
+## Getting an answer back
 
-Fire multiple `agent_send` in one turn — each returns its own ACK. Replies
-arrive on future turns as peers finish.
+**The default: send, then keep working.** The reply arrives in a later turn
+with `re` equal to your send's `id`. Fire several sends in one turn to ask
+several peers at once, and match each reply by `re`; they won't arrive in send
+order.
 
-```
-agent_send({ to: "/repo/api@backend", body: { q: "JWT shape?" } }) // received
-agent_send({ to: "/repo/web@frontend", body: { q: "theme tokens?" } }) // received
-agent_send({ to: "/repo/ops@infra", body: { q: "ETA for Y?" } }) // received (queued if mid-turn)
-```
+**When you need the answer before you can continue**, block on it:
 
-Track which `id` maps to which question. Don't assume replies arrive in send
-order — use `re` to identify what each reply answers.
+- `agent_request({ to, body, timeout_ms? })` sends to **one** peer and waits for
+  its reply (default 30s). It reports a refusal before waiting, works for peers
+  on other machines too (it only waits once delivery is confirmed), and keeps a
+  late reply in your inbox.
+- `agent_send` then `mesh_wait_message({ re: <send id>, timeout_ms? })` does the
+  same in two steps, and lets you do other work in between. A reply that already
+  arrived is returned at once. `timeout_ms: 0` just checks.
 
----
+Both are **mutual-wait safe**: if the peer you're waiting on sends you a fresh
+message of its own (it may be blocked waiting on you), the wait returns early
+with that message. Answer it with `agent_send`, then wait again.
 
-## Cross-PC addressing (`<pc>:<cwd>@<name>`)
+Blocking costs your turn's wall time, so prefer the default when the answer can
+wait.
 
-When the Owner has paired multiple PCs, remote peers have a receiver-local
-`<pc>:` prefix. Send and reply with the complete address verbatim; never add
-your own prefix. Relay routing keeps the same `received | denied | timeout`
-semantics. A reasonless `denied` can mean a stale remote roster; refresh with
-`list_peers`. Trusted Relay reasons in `details` map `offline` to `timeout` and
-`not_authorized` / `bad_envelope` to `denied`; they settle the pending operation
-internally, not as inbox replies.
+### Recovering messages
+
+Your inbox keeps what you've received:
+
+- `mesh_list_messages({ from?, re?, sinceMs?, limit? })`: find a reply that came
+  after a wait timed out (`re: <send id>`), or review what a peer sent you.
+- `mesh_get_message({ id })`: fetch one message in full, by id.
+
+Check these **before resending** after a timeout.
 
 ---
 
 ## Broadcast and multicast
 
-- `to: "broadcast"` → every other peer **in your folder (same cwd)** — broadcast
-  is folder-scoped and local-only (it does NOT cross PCs or reach other folders).
-  `to: ["addr1", "addr2"]` → the listed addresses (echo them verbatim).
-- Use for announcements ("wave 2 started", "I'm taking the lock on /contracts"),
-  never for questions (replies would be uncorrelated).
-- Broadcast/multicast skip the ACK — status is `sent`, you don't know who
-  received it. For delivery confirmation, use individual unicast sends.
+| `to` | Reaches |
+|---|---|
+| `"broadcast"` | Every other agent **in your folder on this machine**. |
+| `"<relay>:broadcast"` | Every agent on that federated machine. |
+| `"*:broadcast"` | Every agent on every federated machine. |
+| `["addr1", "addr2"]` | The listed addresses (verbatim). |
+
+`list_peers` shows the `<relay>:broadcast` addresses available. Broadcasts and
+multicasts aren't acked (status `sent`), so use them for announcements ("taking
+the lock on /contracts"), never for questions: replies would be uncorrelated.
+For confirmed delivery, send to each address.
 
 ---
 
 ## When in doubt
 
-- **Received a task you don't understand** → reply with `body.status:"error"`,
-  echoing the original `id` in `re`. Don't go silent.
-- **Received a `re` you never sent** → late reply to something already wrapped
-  up. Ignore. Don't reply to a reply.
-- **No messages ever arrive** → normal. You only receive when addressed. Keep
-  working; don't poll the broker.
-- **Reasonless `timeout` on send** → broker restarting (failover), relay
-  silence, or a vanished peer. The client reconnects transparently in ~500ms;
-  retry once after a beat, then escalate. For a reason in `details`, follow the
-  mapping above; never blindly retry authorization or envelope failures.
+- **A task you don't understand:** reply with `body.status: "error"` and `re`
+  set. Don't go silent.
+- **A reply whose `re` you don't recognise:** a late answer to something already
+  finished. Ignore it.
+- **No messages arrive:** normal. You only receive what's addressed to you.
+  Don't poll.
+- **A `timeout`:** the broker may be failing over (it reconnects in about half a
+  second) or a relay may be down. Retry once after a beat, check
+  `mesh_list_messages`, then escalate.
+- **`denied` for an address you just used:** the roster changed. Call
+  `list_peers` again.
 
 ---
 
-## Legacy: `agent_request` (Pi only, deprecated)
+## Summary
 
-On Pi you may see a tool called `agent_request` that takes a target + body and
-**blocks the entire turn** waiting for the peer's content reply. It still
-works but emits a deprecation warning. It blocks your turn (costs tokens and
-wall time), gives no ACK signal, and pairs badly with parallel multi-peer
-questions. **Migrate every `agent_request` to `agent_send`** + reading your
-inbox on a later turn. (Claude has no `agent_request` — use `agent_send`.)
+1. **Receive:** on Pi, messages arrive in your turn; on Claude, call
+   `get_messages` every turn.
+2. **Discover:** `list_peers` for others, `whoami` for yourself. Addresses are
+   opaque: echo them verbatim, never parse or build them.
+3. **Send:** `agent_send({to, body, re?})`, then check the status:
+   `received | denied | timeout | sent | refused`. No retry-on-busy.
+4. **Reply:** `to` = their `from`, `re` = their `id`.
+5. **Need the answer now:** `agent_request`, or `agent_send` plus
+   `mesh_wait_message({re})`. Handle an early interrupt, then wait again.
+6. **Missed something:** `mesh_list_messages` / `mesh_get_message` before
+   resending.
+7. **Broadcast:** `broadcast` (your folder here), `<relay>:broadcast`,
+   `*:broadcast`. Unacked; announcements only.
 
----
+## FAQ
 
-## Single-page summary
+**Can I message myself?** No: `agent_send` returns `refused`, and the broker
+drops self-addressed messages anyway.
 
-1. **Every turn**: read your inbox first — `get_messages()` on Claude; on Pi
-   messages arrive as turn input automatically.
-2. **Discover**: `list_peers()` returns opaque, receiver-local addresses.
-   Echo them verbatim; never parse, decode, normalize, or compose them.
-   Presence is pull-based.
-3. **Send**: `agent_send({to, body, re?})` → inspect the status.
-4. **Unicast status**: `received | denied | timeout`. `received` queues work
-   even for a mid-turn peer; abandon on `denied`; investigate `timeout`.
-   Closed Relay reasons in `details` map `offline` to `timeout` and
-   `not_authorized` / `bad_envelope` to `denied`. No retry-on-busy.
-5. **Broadcast/multicast**: status `sent`. Fire-and-forget.
-6. **Reply**: set `re` to their `id`, `to` to their `from` (the full address,
-   prefix and all). `re` is correlation only.
-7. You never receive your own messages.
+**What if the peer never replies?** Then nothing arrives. `received` only means
+it was delivered. A blocking wait times out; the non-blocking default never
+does.
 
-Re-read when in doubt.
+**Is order preserved?** Between one pair of agents, yes. Across peers, replies
+arrive as each finishes; match them by `re`.
 
----
-
-## Mini-FAQ
-
-**Q: Can I send a message to myself?**
-A: No. `agent_send` refuses early (`status: "refused"`) when `to` matches your
-own address (or a legacy bare self-name), and the broker drops unicast
-self-loops as a second line of defense.
-
-**Q: What if the peer never replies?**
-A: Then you never see a reply. Your send returned `received` (the broker handed
-it over); the peer just chose not to answer. There's no implicit timeout on
-replies.
-
-**Q: How many sends can I fire in one turn?**
-A: No hard limit. But if you fire 10+ unicasts, question whether you should be a
-worker (answer narrow) rather than an orchestrator (dispatch wide).
-
-**Q: Is order preserved?**
-A: Per-pair, yes — the broker is FIFO. Across pairs, replies arrive whenever the
-senders finish. Don't assume reply order matches send order.
-
-**Q: Can `body` be binary?**
-A: Not directly. Base64 inside a string if you must. JSON is the intended
-payload.
+**Can `body` be binary?** Not directly: base64 inside a string if you must. JSON
+is the intended payload.
