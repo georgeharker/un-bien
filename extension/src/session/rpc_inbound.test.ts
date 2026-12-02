@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { SessionEntry } from "@earendil-works/pi-coding-agent"
 import {
+  _resetRecentPromptIdsForTest,
   dispatchRpcCommand,
   MAX_ENTRY_JSON_BYTES,
   type GetEntriesResult,
@@ -8,6 +9,9 @@ import {
   rpcResponse,
   type RpcCommandHandlers,
 } from "./rpc_inbound.js"
+
+// The prompt duplicate guard is module state; tests reuse ids freely.
+beforeEach(() => _resetRecentPromptIdsForTest())
 
 function handlers(over: Partial<RpcCommandHandlers> = {}): RpcCommandHandlers {
   return {
@@ -57,6 +61,15 @@ describe("rpcResponse", () => {
 })
 
 describe("dispatchRpcCommand", () => {
+  it("a prompt resent with the same id is confirmed but runs once", async () => {
+    const h = handlers()
+    const frame = { type: "prompt", id: "dup-1", message: "hi", streamingBehavior: "followUp" }
+    const first = await dispatchRpcCommand(frame, h)
+    const again = await dispatchRpcCommand(frame, h)
+    expect(h.prompt).toHaveBeenCalledTimes(1)
+    expect(again).toEqual(first)
+  })
+
   it("prompt → handler + success response, passing streamingBehavior/images", async () => {
     const h = handlers()
     const resp = await dispatchRpcCommand(

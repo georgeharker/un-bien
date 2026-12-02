@@ -395,6 +395,26 @@ export async function interceptTuiBuiltInSlash(
   return false
 }
 
+/** How many recent prompt ids to remember for the duplicate guard. */
+const RECENT_PROMPT_IDS = 256
+/** Ids of prompts already handed to pi, oldest first. The app resends a prompt
+ *  whose response it never saw (its outbox), so a prompt that did arrive can
+ *  come again with the same id; it's answered without running twice. */
+const recentPromptIds = new Set<string>()
+
+function rememberPromptId(id: string): void {
+  recentPromptIds.add(id)
+  if (recentPromptIds.size > RECENT_PROMPT_IDS) {
+    const oldest = recentPromptIds.values().next().value
+    if (oldest !== undefined) recentPromptIds.delete(oldest)
+  }
+}
+
+/** Test-only: forget every remembered prompt id. */
+export function _resetRecentPromptIdsForTest(): void {
+  recentPromptIds.clear()
+}
+
 export async function dispatchRpcCommand(
   frame: Record<string, unknown>,
   handlers: RpcCommandHandlers,
@@ -405,6 +425,9 @@ export async function dispatchRpcCommand(
   try {
     switch (command) {
       case "prompt": {
+        if (id !== undefined && recentPromptIds.has(id)) {
+          return rpcResponse("prompt", id, { success: true })
+        }
         const text = str(frame.message)
         if (text.startsWith("/") && (await interceptTuiBuiltInSlash(text, handlers))) {
           return rpcResponse("prompt", id, { success: true })
@@ -417,6 +440,7 @@ export async function dispatchRpcCommand(
               ? frame.streamingBehavior
               : undefined,
         })
+        if (id !== undefined) rememberPromptId(id)
         return rpcResponse("prompt", id, { success: true })
       }
       case "steer":
