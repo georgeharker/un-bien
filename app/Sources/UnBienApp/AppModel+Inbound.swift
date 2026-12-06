@@ -439,6 +439,10 @@ extension AppModel {
         // while the dismissal notify was dropped. Retire it. Fail-open:
         // no window in flight (sync never sent / terminator dropped)
         // keeps the prompt; the next open or reconnect retries.
+        // The session is reachable again: send what didn't get through.
+        if ub["type"]?.stringValue == "session_sync_end", let session = sessions[key] {
+            resendOutbox(session)
+        }
         if ub["type"]?.stringValue == "session_sync_end",
            let window = askSyncWindows.removeValue(forKey: key),
            let prompt = prompts[key],

@@ -130,6 +130,11 @@ public final class AppModel: ObservableObject {
     var askSyncWindows: [String: AskSyncWindow] = [:]
     /// Pending queued follow-up messages per session (pi-native `queue_update`).
     @Published public var queued: [String: [QueuedMessageItem]] = [:]
+    /// Messages sent from this app that the machine hasn't confirmed yet, per
+    /// session, in send order (AppModel+Outbox). Memory only.
+    @Published public var outbox: [String: [OutboxItem]] = [:]
+    /// Sessions whose outbox is being sent right now (one sender per session).
+    var outboxSending: Set<String> = []
     /// rpc request/reply correlation (plan 01M1A39Y4G): continuations parked by
     /// `sendAwaitingReply` under the request id, resumed when the matching
     /// `{type:"response", id}` frame lands. AppModel is @MainActor — race-free.
@@ -875,21 +880,12 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    /// Send (steer while busy, fresh turn while idle) through the outbox, which
+    /// holds the message until the machine confirms it (AppModel+Outbox).
     public func sendMessage(_ text: String, to session: LiveSession) async {
         guard !isDemo(session) else { return }  // read-only fixture playback
         guard !hasEnded(session) else { return }
-        guard let connection = connections[session.relayID] else { return }
-        // Busy -> this STEERS into the running turn (pi holds it in the steering
-        // queue until the model picks it up mid-turn — often not for a while), so
-        // show a GREY pending chip so the text doesn't vanish from the composer.
-        // Idle -> runs fresh; the user bubble is the feedback. (activeTurnID is the
-        // same busy signal as the Stop icon.)
-        if activeTurnID(for: session) != nil {
-            insertPendingChip(text, session: session, kind: "steer")
-        }
-        try? await connection.send(
-            .userMessage(id: UUID().uuidString, text: text, images: nil, streamingBehavior: "steer"),
-            toPeer: session.peerEPK, room: session.roomID)
+        enqueueOutbound(text, kind: "steer", session: session)
     }
 
     /// App-driven terminate (plan [lifecycle][send]): kill a LIVE chat —

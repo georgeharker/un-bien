@@ -495,6 +495,9 @@ struct TranscriptView: View {
                 readOnlyNote
             } else {
                 queuedChips
+                OutboxChips(items: model.outbox[session.id] ?? [],
+                            onRetry: { model.retryOutbox(session) },
+                            onDiscard: { model.discardOutbound($0, from: session) })
                 inputBar
             }
         }

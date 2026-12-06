@@ -10,19 +10,11 @@ import UnBienCore
 extension AppModel {
     // MARK: - Queued messages
 
+    /// Queue (pi's followUp: after the running turn, or a fresh turn while
+    /// idle) through the outbox, which holds it until the machine confirms it.
     public func queueMessage(_ text: String, to session: LiveSession) async {
-        guard let connection = connections[session.relayID] else { return }
-        // Busy -> followUp QUEUES until the turn ends; show a BLUE pending chip.
-        // Idle -> runs fresh (bubble is the feedback). Same trick as steer, just a
-        // different color + it clears later (after the turn vs mid-turn).
-        if activeTurnID(for: session) != nil {
-            insertPendingChip(text, session: session, kind: "followUp")
-        }
-        // pi's native queue: a `prompt` with `followUp` behavior queues while the
-        // turn streams (fresh turn when idle).
-        try? await connection.send(
-            .userMessage(id: UUID().uuidString, text: text, images: nil, streamingBehavior: "followUp"),
-            toPeer: session.peerEPK, room: session.roomID)
+        guard !isDemo(session) else { return }
+        enqueueOutbound(text, kind: "followUp", session: session)
     }
 
     /// Delete one queued chip. pi has no per-item queue removal, so the only
