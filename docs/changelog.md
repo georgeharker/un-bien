@@ -6,6 +6,16 @@ requirements where they matter.
 
 ## App
 
+### 1.6.2 (build 32)
+
+- **Messages are never lost when the connection drops.** A message you send
+  or queue stays above the composer until the machine confirms it ("Sending…",
+  then "Not sent" with Retry and Delete if the connection is down or no
+  reply comes). Unsent messages go again automatically, in the order you
+  typed them, when the session reconnects, and run once even when an earlier
+  attempt did arrive (needs un-bien 0.25.23 for that guarantee; older
+  extensions accept the resend as a new message).
+
 ### 1.6.1 (build 31)
 
 - **Permission prompts read properly.** Prompts from pi-permission-system
