@@ -490,7 +490,8 @@ struct ToolCardView: View {
                 .foregroundStyle(theme.secondaryText)
             AsyncAttributedText(producer: DiffProducer(
                 toolCallID: card.toolCallID, themeID: "\(themeID)", face: face, hunks: hunks,
-                add: theme.success, remove: theme.error, context: theme.secondaryText))
+                add: theme.success, remove: theme.error, context: theme.secondaryText),
+                copyMenu: true)
         }
     }
 
@@ -502,7 +503,9 @@ struct ToolCardView: View {
             Text(label.uppercased()).font(.system(size: 9, weight: .bold))
                 .foregroundStyle(theme.secondaryText)
             BudgetedContent(text: value, budget: toolBudget) { budgeted in
-                Text(budgeted).foregroundStyle(theme.text).textSelection(.enabled)
+                TallText(text: AttributedString(budgeted), cuts: .lines, fontSize: typography.codeSize,
+                         charWidth: TallText.monoCharWidth, copyMenu: true)
+                    .foregroundStyle(theme.text).textSelection(.enabled)
             }
         }
     }
@@ -524,7 +527,7 @@ struct ToolCardView: View {
             let id = identity.map { budgeted.count >= text.count ? "\($0)-all" : $0 }
             AsyncAttributedText(producer: HighlightProducer(
                 code: budgeted, language: lang, style: theme.codeHighlightStyle,
-                font: font, identity: id))
+                font: font, identity: id), copyMenu: true)
         }
     }
 

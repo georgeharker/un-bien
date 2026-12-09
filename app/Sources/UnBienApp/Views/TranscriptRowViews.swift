@@ -136,7 +136,8 @@ struct TranscriptRow: View, Equatable {
                 if isBranchPoint { branchMarker }
             }
             BudgetedContent(text: text, budget: markdownBudget) { budgeted in
-                Text(budgeted).foregroundStyle(theme.text)
+                TallText(text: AttributedString(budgeted), cuts: .lines, fontSize: typography.bodySize)
+                    .foregroundStyle(theme.text)
                     .font(typography.bodyFont())
                     .textSelection(.enabled)
                     .padding(10)
@@ -315,14 +316,6 @@ struct BudgetedContent<Content: View>: View {
     }
 }
 
-/// The ONE windowed pull view for every attributed-text producer (highlighter,
-/// diff, …). Cache HIT renders synchronously (the repeat case); a MISS shows
-/// the producer's plain fallback for one frame while it produces off-main. The
-/// `.task` IS the queue entry's lifetime: SwiftUI cancels it when the row
-/// leaves the near window, the ticket flips, and the queue drain DROPS the
-/// entry before the expensive part — the "mutable queue". The near-window
-/// produces AHEAD of the viewport, so a warm row hits the sync cache and there
-/// is no visible frame delay.
 /// Warm-only sibling of AsyncAttributedText: drives a producer through the SAME
 /// windowed, appearance-driven off-main path (its `.task` fires when the row is
 /// in the near-window; the ticket cancels when it leaves), but renders NOTHING
@@ -342,17 +335,33 @@ struct WarmAttributedText: View {
     }
 }
 
+/// The ONE windowed pull view for every attributed-text producer (highlighter,
+/// diff, …): highlighted code, diffs and tool output. Cache HIT renders
+/// synchronously (the repeat case); a MISS shows the producer's plain fallback
+/// for one frame while it produces off-main. The `.task` IS the queue entry's
+/// lifetime: SwiftUI cancels it when the row leaves the near window, the ticket
+/// flips, and the queue drain DROPS the entry before the expensive part — the
+/// "mutable queue". The near-window produces AHEAD of the viewport, so a warm
+/// row hits the sync cache and there is no visible frame delay. Drawn as
+/// TallText, cut at line breaks.
 struct AsyncAttributedText: View {
     let producer: any AttributedTextProducer
+    /// A context-menu Copy of the whole text (TallText's copyMenu): for rows
+    /// with no menu of their own, such as tool cards.
+    var copyMenu = false
     @State private var landed: AttributedString?
     @Environment(\.sessionScope) private var sessionScope
+    @Environment(\.typography) private var typography
 
     var body: some View {
         Group {
             if let hit = AttributedTextCache.shared.cached(producer, scope: sessionScope) ?? landed {
-                Text(hit)
+                TallText(text: hit, cuts: .lines, fontSize: typography.codeSize,
+                         charWidth: TallText.monoCharWidth, copyMenu: copyMenu)
             } else {
-                Text(producer.plainText)
+                TallText(text: AttributedString(producer.plainText), cuts: .lines,
+                         fontSize: typography.codeSize, charWidth: TallText.monoCharWidth,
+                         copyMenu: copyMenu)
                     .task(id: AttributedTextCache.scopedKey(sessionScope, producer.cacheKey)) {
                         landed = await AttributedTextCache.shared.attributed(producer, scope: sessionScope)
                     }
@@ -372,7 +381,8 @@ private struct ReasoningBlockView: View {
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
             BudgetedContent(text: block.text, budget: reasoningBudget) { budgeted in
-                Text(budgeted)
+                TallText(text: AttributedString(budgeted), cuts: .lines, fontSize: typography.codeSize,
+                         charWidth: TallText.monoCharWidth, copyMenu: true)
                     .font(typography.monoFont(size: typography.codeSize))
                     .foregroundStyle(theme.secondaryText)
                     .textSelection(.enabled)

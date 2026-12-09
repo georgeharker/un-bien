@@ -260,11 +260,15 @@ extension ToolCardView {
                     .textSelection(.enabled)
             case .mono(let text):
                 BudgetedContent(text: text, budget: toolBudget) { budgeted in
-                    Text(budgeted).foregroundStyle(theme.text).textSelection(.enabled)
+                    TallText(text: AttributedString(budgeted), cuts: .lines, fontSize: typography.codeSize,
+                             charWidth: TallText.monoCharWidth, copyMenu: true)
+                        .foregroundStyle(theme.text).textSelection(.enabled)
                 }
             case .error(let text):
                 BudgetedContent(text: text, budget: toolBudget) { budgeted in
-                    Text(budgeted).foregroundStyle(theme.error).textSelection(.enabled)
+                    TallText(text: AttributedString(budgeted), cuts: .lines, fontSize: typography.codeSize,
+                             charWidth: TallText.monoCharWidth, copyMenu: true)
+                        .foregroundStyle(theme.error).textSelection(.enabled)
                 }
             case .code(let text, let lang, let face):
                 codeView(text, lang: lang, identity: "\(card.toolCallID)\u{1}@\(face)")
