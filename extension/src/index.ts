@@ -111,7 +111,7 @@ import {
 import { updateFooter, type FooterState } from "./ui/footer.js"
 import { fileURLToPath } from "node:url"
 import { realpathSync } from "node:fs"
-import { wrapPermissionCustom } from "./permission_custom_shim.js"
+import { trackPermissionPrompts, wrapPermissionCustom } from "./permission_custom_shim.js"
 import {
   saveConfig,
   isValidRelayUrl,
@@ -676,6 +676,15 @@ let _pi: ExtensionAPI | null = null
 // Plan/57 — Bridge to pi-ask's clarification-flow events. null until the
 // extension factory wires it (and null if the SDK exposes no events bus).
 let _extensionUiBridge: ExtensionUiBridge | null = null
+// INTERIM (with permission_custom_shim): records pi-permission-system's
+// permissions:ui_prompt facts for the dialog that follows. Lives and dies with
+// _extensionUiBridge.
+let _permissionPromptsOff: (() => void) | null = null
+function _trackPermissionPrompts(pi: ExtensionAPI): void {
+  _permissionPromptsOff?.()
+  const events = (pi as { events?: Parameters<typeof trackPermissionPrompts>[0] }).events
+  _permissionPromptsOff = events ? trackPermissionPrompts(events) : null
+}
 // Mirror the in-process plan + subagents buses to the app as `panel_update`
 // frames. null until the factory wires it (and null if the SDK has no events
 // bus). Inert when no plan/subagents source is emitting.
@@ -1577,6 +1586,7 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
     _extensionUiBridge = createExtensionUiBridge(pi, (msg) =>
       _uiBroadcast(relayDeps, msg),
     )
+    _trackPermissionPrompts(pi)
     _panelBridge?.dispose()
     _panelBridge = createPanelBridge(
       pi,
@@ -1948,10 +1958,12 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
     // null-root mode where every event is treated as root).
     if (isRootClaim) {
       if (ctx?.sessionManager) _rootSessionId = sid
-      if (!_extensionUiBridge)
+      if (!_extensionUiBridge) {
         _extensionUiBridge = createExtensionUiBridge(pi, (msg) =>
           _uiBroadcast(relayDeps, msg),
         )
+        _trackPermissionPrompts(pi)
+      }
       // Bridge stock ctx.ui dialogs (select/confirm/input/editor) from ANY
       // extension to the paired app, first-responder-wins vs the local TUI.
       // pi-ask is optional; without this, an extension's raw ctx.ui prompts
@@ -2153,6 +2165,8 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
       }
       _extensionUiBridge?.dispose()
       _extensionUiBridge = null
+      _permissionPromptsOff?.()
+      _permissionPromptsOff = null
       _panelBridge?.dispose()
       _panelBridge = null
       _rpcEnvelope?.dispose()

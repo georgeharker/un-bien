@@ -1,5 +1,14 @@
-import { describe, expect, it, vi } from "vitest"
-import { decisionFor, parsePermissionPrompt, promptMarkdown, wrapPermissionCustom } from "./permission_custom_shim.js"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import {
+  decisionFor,
+  fullValueMarkdown,
+  parsePermissionPrompt,
+  promptMarkdown,
+  readPromptFacts,
+  takePromptFacts,
+  trackPermissionPrompts,
+  wrapPermissionCustom,
+} from "./permission_custom_shim.js"
 
 const HINT = ["", "↑↓ select · enter confirm"]
 const ROWS5 = [
@@ -14,6 +23,33 @@ const ROWS5 = [
   ...HINT,
 ]
 const ROWS4 = ROWS5.filter((_, i) => i !== 5)
+/** 52.1.0+: the edit and save rows follow the decisions. */
+const ROWS7 = [...ROWS5.slice(0, -HINT.length), "  (e) Edit pattern", "  (p) Save as a rule…", ...HINT]
+
+/** A minimal pi.events: handlers by channel, and an emit. */
+function bus() {
+  const handlers = new Map<string, Set<(d: unknown) => void>>()
+  return {
+    on(ch: string, h: (d: unknown) => void) {
+      const set = handlers.get(ch) ?? new Set()
+      handlers.set(ch, set)
+      set.add(h)
+      return () => void set.delete(h)
+    },
+    emit(ch: string, d: unknown) {
+      for (const h of handlers.get(ch) ?? []) h(d)
+    },
+  }
+}
+const uiPrompt = (requestId: string, value: string, forwarded = false) => ({
+  requestId,
+  source: "tool_call",
+  surface: "bash",
+  value,
+  agentName: null,
+  request: { surface: "bash", value, requester: { agentName: null, forwarded, sessionId: null } },
+  forwarding: forwarded ? { requesterAgentName: "child", requesterSessionId: "c1" } : null,
+})
 
 /** A fake pi-permission-system call: mounts the factory like pi does and
  *  resolves with whatever reaches done(). `local` lets a test answer locally. */
@@ -85,6 +121,63 @@ describe("parsePermissionPrompt", () => {
     const renamed = ROWS4.map((l) => l.replace("(n) No", "(n) Nope"))
     expect(parsePermissionPrompt(renamed, "x")).toBeUndefined()
   })
+  it("drops the local-only edit and save rows, keyed or keyless", () => {
+    const actions = ["approve", "approveSession", "approveSessionBoth", "deny", "denyWithReason"]
+    expect(parsePermissionPrompt(ROWS7, "x")!.rows.map((r) => r.action)).toEqual(actions)
+    // A remap that took e/p leaves those rows without a key; the highlight can sit on one.
+    const keyless = ROWS7.map((l) => l.replace("(e) ", "").replace("  (p) ", "▶ ").replace("▶ (y)", "  (y)"))
+    const p = parsePermissionPrompt(keyless, "x")!
+    expect(p.rows.map((r) => r.action)).toEqual(actions)
+    expect(p.rows.at(-1)!.label).toBe("No, provide reason")
+  })
+  it("refuses a decision row after the local-only rows, and a deny-only prompt", () => {
+    const after = [...ROWS7.slice(0, -HINT.length), "  (z) Yes", ...HINT]
+    expect(parsePermissionPrompt(after, "x")).toBeUndefined()
+    // Re-shown after a failed deny save: only n, r and save. Left local.
+    const denyOnly = ["Permission Required", "bash: x", "", "▶ (n) No", "  (r) No, provide reason", "  (p) Save as a rule…", ...HINT]
+    expect(parsePermissionPrompt(denyOnly, "x")).toBeUndefined()
+  })
+})
+
+describe("permissions:ui_prompt facts", () => {
+  afterEach(() => void takePromptFacts("", Number.MAX_SAFE_INTEGER))
+  it("reads only well-typed fields", () => {
+    expect(readPromptFacts(null)).toBeUndefined()
+    expect(readPromptFacts({ value: "x" })).toBeUndefined()
+    expect(readPromptFacts({ requestId: "r", request: { value: 3 } }, 1)).toEqual({ requestId: "r", at: 1 })
+    expect(readPromptFacts(uiPrompt("r", "git push", true), 1)).toEqual({ requestId: "r", value: "git push", forwarded: true, at: 1 })
+    // requester.forwarded absent: the top-level forwarding context decides.
+    expect(readPromptFacts({ requestId: "r", forwarding: { requesterAgentName: null } }, 1)!.forwarded).toBe(true)
+  })
+  it("is taken once, fresh, and only for the dialog showing its value", () => {
+    const b = bus()
+    const off = trackPermissionPrompts(b)
+    b.emit("permissions:ui_prompt", uiPrompt("r1", "git push origin main"))
+    expect(takePromptFacts("bash: git push origin main")!.requestId).toBe("r1")
+    expect(takePromptFacts("bash: git push origin main")).toBeUndefined()
+    b.emit("permissions:ui_prompt", uiPrompt("r2", "rm -rf build"))
+    expect(takePromptFacts("bash: git push origin main")).toBeUndefined()
+    b.emit("permissions:ui_prompt", uiPrompt("r3", "git push origin main"))
+    expect(takePromptFacts("bash: git push origin main", Date.now() + 5000)).toBeUndefined()
+    off()
+  })
+  it("forgets a prompt once its decision arrives, and stops on unsubscribe", () => {
+    const b = bus()
+    const off = trackPermissionPrompts(b)
+    b.emit("permissions:ui_prompt", uiPrompt("r1", "ls"))
+    b.emit("permissions:decision", { requestId: "other" })
+    b.emit("permissions:decision", { requestId: "r1" })
+    expect(takePromptFacts("bash: ls")).toBeUndefined()
+    off()
+    b.emit("permissions:ui_prompt", uiPrompt("r2", "ls"))
+    expect(takePromptFacts("bash: ls")).toBeUndefined()
+  })
+  it("fences the full value only when the dialog shortened it", () => {
+    expect(fullValueMarkdown("ls", "bash: ls")).toBeUndefined()
+    expect(fullValueMarkdown("echo ``` x", "bash: echo …")).toBe(
+      ["**Full value** (shortened in the dialog):", "", "````", "echo ``` x", "````"].join("\n"),
+    )
+  })
 })
 
 describe("decisionFor", () => {
@@ -139,6 +232,39 @@ describe("wrapPermissionCustom", () => {
     await tick()
     expect(other.opened).toHaveLength(0)
     expect(bad.opened).toHaveLength(0)
+  })
+
+  it("mirrors a 52.1.0+ dialog without its edit and save rows", async () => {
+    const h = harness(ROWS7)
+    const result = h.call()
+    await tick()
+    expect(h.opened[0]!.input.options).toEqual([
+      "Yes",
+      'Yes, allow "git push *" for this session',
+      "Yes, allow reads and writes to /repo",
+      "No",
+      "No, provide reason",
+    ])
+    h.opened[0]!.resolve("No")
+    expect(await result).toEqual({ approved: false, state: "denied" })
+  })
+  it("takes forwarded and the full value from permissions:ui_prompt", async () => {
+    const b = bus()
+    const off = trackPermissionPrompts(b)
+    const long = "git push origin main --force-with-lease=main:abc123 --no-verify"
+    const lines = ROWS4.map((l) => l.replace("bash: git push origin main", "bash: git push origin main --force-with…"))
+    const h = harness(lines)
+    // Untitled as a subagent ask: only the event says it was forwarded.
+    b.emit("permissions:ui_prompt", uiPrompt("r1", long, true))
+    const result = h.call()
+    await tick()
+    expect(h.opened[0]!.input.markdown).toContain(["```", long, "```"].join("\n"))
+    h.opened[0]!.resolve(h.opened[0]!.input.options[1])
+    await tick()
+    expect(h.opened[1]!.input.title).toBe("Grant it for")
+    h.opened[1]!.resolve("The whole session")
+    expect(await result).toEqual({ approved: true, state: "approved_for_serving_session" })
+    off()
   })
 
   it("sends markdown and follow-ups, and settles from one response", async () => {

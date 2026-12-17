@@ -10,9 +10,12 @@
 // timeout or release dismisses the phone card.
 //
 // It reads pi-permission-system internals (the blocked marker, the row format
-// and order, the decision shape), checked against 46.1.0, and fails safe: any
-// mismatch leaves the dialog local-only. Delete this module and its call site
-// in index.ts when the responder API lands.
+// and order, the decision shape), checked against 53.0.0, and fails safe: any
+// mismatch leaves the dialog local-only. Where the package's broadcast contract
+// covers a fact (permissions:ui_prompt, whose fields are only removed or
+// renamed in a semver-major), that is read instead of the render: whether the
+// ask was forwarded, and the full value when the render elided it. Delete this
+// module and its call sites in index.ts when the responder API lands.
 
 import type { ExtensionUiBridge } from "./extension_ui_bridge.js"
 import type { ExtensionUiFollowupWire } from "./protocol/types.js"
@@ -31,6 +34,15 @@ const ORDER_4: readonly Action[] = ["approve", "approveSession", "deny", "denyWi
 const ORDER_5: readonly Action[] = ["approve", "approveSession", "approveSessionBoth", "deny", "denyWithReason"]
 
 const ROW = /^[ ▶] \((.)\) (.+)$/
+
+/** Rows offered after the decisions (52.1.0+) that open a step on the local
+ *  dialog rather than decide: editing the session pattern, and saving a rule
+ *  (pi-permission-system accepts a save only from its own prompt). They aren't
+ *  mirrored. A remap that takes their letter leaves them keyless, so they are
+ *  matched by label with or without the "(x) " prefix. */
+const LOCAL_ONLY_LABELS = new Set(["Edit pattern", "Save as a rule…"])
+const ROW_PREFIX = /^[ ▶] (?:\(.\) )?/
+const isLocalOnlyRow = (line: string): boolean => LOCAL_ONLY_LABELS.has(line.replace(ROW_PREFIX, "").trim())
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g
 
 export interface ParsedPrompt {
@@ -48,7 +60,8 @@ export interface ParsedPrompt {
  *  blank lines above the hint, where each row line starts an option and the
  *  lines that don't match continue a wrapped label. Rows map by POSITION
  *  (hotkey letters are configurable), and the fixed labels pi-permission-system
- *  always uses must be where they belong. */
+ *  always uses must be where they belong. The local-only rows that may follow
+ *  the decisions are dropped; a decision row after them is refused. */
 export function parsePermissionPrompt(lines: readonly string[], title: string): ParsedPrompt | undefined {
   const plain = lines.map((l) => l.replace(ANSI, "").replace(/\s+$/, ""))
   let last = -1
@@ -67,7 +80,13 @@ export function parsePermissionPrompt(lines: readonly string[], title: string): 
   while (end + 1 < plain.length && plain[end + 1] !== "") end++
   if (start === 0) return undefined
   const labels: string[] = []
+  let localOnly = false
   for (const line of plain.slice(start, end + 1)) {
+    if (isLocalOnlyRow(line)) {
+      localOnly = true
+      continue
+    }
+    if (localOnly) return undefined
     const m = ROW.exec(line)
     if (m) labels.push(m[2]!.trim())
     else if (labels.length > 0) labels[labels.length - 1] += " " + line.trim()
@@ -83,6 +102,97 @@ export function parsePermissionPrompt(lines: readonly string[], title: string): 
     rows: order.map((action, i) => ({ action, label: labels[i]! })),
     forwarded: title.trimEnd().endsWith("(Subagent)"),
   }
+}
+
+/** The permissions:ui_prompt facts the shim uses, read defensively: the
+ *  broadcast carries no protocolVersion, so a field is used only when present
+ *  with the right type. */
+export interface PromptFacts {
+  requestId: string
+  /** request.value: the command, path, MCP target or skill name, never elided. */
+  value?: string
+  forwarded?: boolean
+  at: number
+}
+
+export function readPromptFacts(raw: unknown, now = Date.now()): PromptFacts | undefined {
+  if (!raw || typeof raw !== "object") return undefined
+  const ev = raw as { requestId?: unknown; request?: unknown; forwarding?: unknown }
+  if (typeof ev.requestId !== "string" || !ev.requestId) return undefined
+  const facts: PromptFacts = { requestId: ev.requestId, at: now }
+  const request = ev.request && typeof ev.request === "object"
+    ? (ev.request as { value?: unknown; requester?: unknown })
+    : undefined
+  if (typeof request?.value === "string" && request.value) facts.value = request.value
+  const requester = request?.requester && typeof request.requester === "object"
+    ? (request.requester as { forwarded?: unknown })
+    : undefined
+  if (typeof requester?.forwarded === "boolean") facts.forwarded = requester.forwarded
+  else if ("forwarding" in ev) facts.forwarded = ev.forwarding !== null && ev.forwarding !== undefined
+  return facts
+}
+
+// Process-global, like pi-permission-system's own service slot: a wrap made by
+// an earlier module instance (the ui marker is a Symbol.for) still reads what
+// the current instance's tracker records.
+const FACTS = Symbol.for("un-bien.permissionPromptFacts")
+type FactsSlot = { [FACTS]?: PromptFacts }
+/** How long after permissions:ui_prompt the dialog may mount and still be
+ *  taken as that prompt's. The event fires immediately before the dialog. */
+const FACTS_FRESH_MS = 2000
+
+type EventBus = { on(channel: string, handler: (data: unknown) => void): () => void }
+
+/** Record each permissions:ui_prompt for the dialog that follows it; forget it
+ *  when its permissions:decision arrives. Returns the unsubscribe. */
+export function trackPermissionPrompts(events: EventBus): () => void {
+  const slot = globalThis as FactsSlot
+  const offPrompt = events.on("permissions:ui_prompt", (raw) => {
+    const facts = readPromptFacts(raw)
+    if (facts) slot[FACTS] = facts
+  })
+  const offDecision = events.on("permissions:decision", (raw) => {
+    const id = (raw as { requestId?: unknown } | null)?.requestId
+    if (typeof id === "string" && slot[FACTS]?.requestId === id) delete slot[FACTS]
+  })
+  return () => {
+    offPrompt()
+    offDecision()
+  }
+}
+
+/** Take the recorded facts for the dialog being mounted: only fresh ones, and
+ *  only when their value is visibly the one the dialog shows (its first line's
+ *  start), so a stale or crossed event is never applied to the wrong ask. */
+export function takePromptFacts(renderedText: string, now = Date.now()): PromptFacts | undefined {
+  const slot = globalThis as FactsSlot
+  const facts = slot[FACTS]
+  delete slot[FACTS]
+  if (!facts || now - facts.at > FACTS_FRESH_MS) return undefined
+  if (facts.value !== undefined) {
+    const head = facts.value.split("\n")[0]!.trim().slice(0, 24)
+    if (head && !renderedText.includes(head)) return undefined
+  }
+  return facts
+}
+
+/** The full value as a fenced block, when the dialog's render elided it. */
+export function fullValueMarkdown(value: string, renderedText: string): string | undefined {
+  if (renderedText.includes(value)) return undefined
+  const longestRun = Math.max(2, ...(value.match(/`+/g) ?? []).map((r) => r.length))
+  const fence = "`".repeat(longestRun + 1)
+  return ["**Full value** (shortened in the dialog):", "", fence, value, fence].join("\n")
+}
+
+/** The parsed dialog with the broadcast's facts applied: its forwarded flag
+ *  over the title's, and the full value after the markdown when elided. */
+export function withPromptFacts(
+  parsed: ParsedPrompt,
+  facts: PromptFacts | undefined,
+): { prompt: ParsedPrompt; markdown: string } {
+  const prompt = facts?.forwarded === undefined ? parsed : { ...parsed, forwarded: facts.forwarded }
+  const full = facts?.value === undefined ? undefined : fullValueMarkdown(facts.value, prompt.text)
+  return { prompt, markdown: promptMarkdown(prompt.text) + (full ? "\n\n" + full : "") }
 }
 
 /** One line, control characters as spaces (the shape pi-permission-system stores). */
@@ -222,15 +332,18 @@ export function wrapPermissionCustom(
     const CLOSED = Symbol("closed")
 
     const mirror = async (lines: string[], settle: Done): Promise<void> => {
-      const prompt = parsePermissionPrompt(lines, title)
-      if (!prompt) return
+      const parsed = parsePermissionPrompt(lines, title)
+      // Taken even when the dialog doesn't parse, so it can't reach a later one.
+      const facts = takePromptFacts(parsed?.text ?? "")
+      if (!parsed) return
+      const { prompt, markdown } = withPromptFacts(parsed, facts)
       const followups = prompt.rows.map((row) => followupFor(prompt, row))
       // One request: the question as markdown, plus each option's follow-up.
       const first = await step({
         method: "select",
         title: prompt.text,
         options: prompt.rows.map((r) => r.label),
-        markdown: promptMarkdown(prompt.text),
+        markdown,
         followups,
       })
       const answer = asAnswer(first)
